@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+venv/
+LWTformer_env/
+.env
+*.egg-info/
+dist/
+build/
+
+# PyTorch
+*.pth
+*.tar
+*.pt
+!requirements.txt
+
+# Data
+Oracle/
+WSC41K/
+datasets/
+data/
+
+# Logs & Results
+logs/
+results/
+tb_logger/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# System
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Temp
+/tmp/
+*.tmp
