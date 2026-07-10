@@ -32,9 +32,27 @@ class DataLoaderTrain(Dataset):
         self.clean_filenames = [os.path.join(rgb_dir, gt_dir, x) for x in clean_files if is_image_file(x)]
         self.noisy_filenames = [os.path.join(rgb_dir, input_dir, x) for x in noisy_files if is_image_file(x)]
         
-        self.img_options=img_options
+        self.img_options=img_options or {}
+        self.mask_dir = self.img_options.get('mask_dir', os.path.join(rgb_dir, 'masks'))
+        self.use_precomputed_masks = bool(self.img_options.get('use_precomputed_masks', False)) and os.path.isdir(self.mask_dir)
 
         self.tar_size = len(self.clean_filenames)  # get the size of target
+
+    def _load_masks(self, filename):
+        # Use full filename + .npz to avoid collisions such as 100.jpg/100.png.
+        mask_path = os.path.join(self.mask_dir, filename + '.npz')
+        if not os.path.exists(mask_path):
+            # Backward compatibility with earlier stem-based precompute output.
+            mask_path = os.path.join(self.mask_dir, os.path.splitext(filename)[0] + '.npz')
+        if not os.path.exists(mask_path):
+            raise FileNotFoundError(
+                f'Precomputed mask not found: {mask_path}. '
+                f'Run dataset/precompute_stroke_masks.py first or disable use_precomputed_masks.')
+        data = np.load(mask_path)
+        stroke_weight = torch.from_numpy(data['stroke_weight'].astype(np.float32)).unsqueeze(0)
+        stroke_binary = torch.from_numpy(data['stroke_binary'].astype(np.float32)).unsqueeze(0)
+        skeleton = torch.from_numpy(data['skeleton'].astype(np.float32)).unsqueeze(0)
+        return stroke_weight, stroke_binary, skeleton
 
     def __len__(self):
         return self.tar_size
@@ -49,6 +67,8 @@ class DataLoaderTrain(Dataset):
 
         clean_filename = os.path.split(self.clean_filenames[tar_index])[-1]
         noisy_filename = os.path.split(self.noisy_filenames[tar_index])[-1]
+        if self.use_precomputed_masks:
+            stroke_weight, stroke_binary, skeleton = self._load_masks(clean_filename)
 
         #Crop Input and Target
         ps = self.img_options['patch_size']
@@ -64,11 +84,20 @@ class DataLoaderTrain(Dataset):
             c = np.random.randint(0, W - ps)
         clean = clean[:, r:r + ps, c:c + ps]
         noisy = noisy[:, r:r + ps, c:c + ps]
+        if self.use_precomputed_masks:
+            stroke_weight = stroke_weight[:, r:r + ps, c:c + ps]
+            stroke_binary = stroke_binary[:, r:r + ps, c:c + ps]
+            skeleton = skeleton[:, r:r + ps, c:c + ps]
 
         apply_trans = transforms_aug[random.getrandbits(3)]     # 随机选择一个数据增强操作  random.getrandbits(3) 生成0-7之间的随机整数
 
         clean = getattr(augment, apply_trans)(clean)
-        noisy = getattr(augment, apply_trans)(noisy)        
+        noisy = getattr(augment, apply_trans)(noisy)
+        if self.use_precomputed_masks:
+            stroke_weight = getattr(augment, apply_trans)(stroke_weight)
+            stroke_binary = getattr(augment, apply_trans)(stroke_binary)
+            skeleton = getattr(augment, apply_trans)(skeleton)
+            return clean, noisy, clean_filename, noisy_filename, stroke_weight, stroke_binary, skeleton
 
         return clean, noisy, clean_filename, noisy_filename
 
@@ -317,5 +346,3 @@ def get_test_data(rgb_dir, img_options=None):
 def get_ERF_validation_data(rgb_dir):
     assert os.path.exists(rgb_dir)
     return DataLoaderValERF(rgb_dir, None)
-
-

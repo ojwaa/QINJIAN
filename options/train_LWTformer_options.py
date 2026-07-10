@@ -59,6 +59,10 @@ class Options():
                             help='early stop after N consecutive validations without PSNR improvement')
         parser.add_argument('--min_delta', type=float, default=1e-4,
                             help='minimum PSNR improvement required to reset early-stop patience')
+        parser.add_argument('--use_precomputed_masks', action='store_true', default=False,
+                            help='load offline stroke masks from <train_dir>/masks to speed up StrokeAwareLoss/SBD training')
+        parser.add_argument('--mask_dir', type=str, default='',
+                            help='optional explicit mask directory; default is <train_dir>/masks')
 
         # ddp
         parser.add_argument("--local_rank", type=int, default=-1,

@@ -203,7 +203,13 @@ def main():
 
     ######### DataLoader ###########
     print('===> Loading datasets')
-    img_options_train = {'patch_size': opt.train_ps}
+    img_options_train = {
+        'patch_size': opt.train_ps,
+        'use_precomputed_masks': opt.use_precomputed_masks,
+        'mask_dir': opt.mask_dir if opt.mask_dir else os.path.join(opt.train_dir, 'masks'),
+    }
+    if opt.use_precomputed_masks:
+        print(f"Using precomputed masks from: {img_options_train['mask_dir']}")
     train_dataset = get_training_data(opt.train_dir, img_options_train)
     train_loader = DataLoader(dataset=train_dataset, batch_size=opt.batch_size, shuffle=True,
                               num_workers=opt.train_workers, pin_memory=False, drop_last=False)
@@ -266,9 +272,34 @@ def main():
                 break
             target = data[0].cuda()
             input_ = data[1].cuda()
+            has_precomputed_masks = len(data) >= 7
+            if has_precomputed_masks:
+                stroke_weight = data[4].cuda(non_blocking=True).float()
+                stroke_binary = data[5].cuda(non_blocking=True).float()
+                skel_gt = data[6].cuda(non_blocking=True).float()
+            else:
+                stroke_weight = None
+                stroke_binary = None
+                skel_gt = None
 
             if epoch > 5:
-                target, input_ = utils.MixUp_AUG().aug(target, input_)
+                if has_precomputed_masks:
+                    # Mix image targets and masks with the same lambda/permutation.
+                    # BCE accepts soft skeleton targets, and the soft stroke masks
+                    # remain valid weights for the stroke-aware loss.
+                    bs = target.size(0)
+                    indices = torch.randperm(bs, device=target.device)
+                    lam = torch.distributions.beta.Beta(
+                        torch.tensor([1.2], device=target.device),
+                        torch.tensor([1.2], device=target.device)
+                    ).rsample((bs, 1)).view(-1, 1, 1, 1)
+                    target = lam * target + (1 - lam) * target[indices]
+                    input_ = lam * input_ + (1 - lam) * input_[indices]
+                    stroke_weight = lam * stroke_weight + (1 - lam) * stroke_weight[indices]
+                    stroke_binary = lam * stroke_binary + (1 - lam) * stroke_binary[indices]
+                    skel_gt = lam * skel_gt + (1 - lam) * skel_gt[indices]
+                else:
+                    target, input_ = utils.MixUp_AUG().aug(target, input_)
 
             # ======== 1. Update Generator ========
             if use_gan:
@@ -284,7 +315,11 @@ def main():
                 restored, skeleton_pred, stroke_feats, bg_feats = model(input_)
 
                 # Reconstruction loss (OK in AMP)
-                l_rec, rec_dict = criterion_rec(restored, target)
+                l_rec, rec_dict = criterion_rec(
+                    restored, target,
+                    stroke_mask=stroke_weight,
+                    stroke_binary=stroke_binary,
+                )
 
                 # GAN loss
                 if enable_gan:
@@ -296,10 +331,11 @@ def main():
             ortho_losses, ch_decorr_losses = compute_group_losses(stroke_feats, bg_feats)
 
             # Skeleton GT
-            with torch.no_grad():
-                # True polarity-aware skeleton target.  The previous weight-map
-                # threshold could mark much of the background as "skeleton".
-                skel_gt = batch_create_skeleton_masks(target, dilate_radius=1, polarity='auto')
+            if skel_gt is None:
+                with torch.no_grad():
+                    # True polarity-aware skeleton target.  The previous weight-map
+                    # threshold could mark much of the background as "skeleton".
+                    skel_gt = batch_create_skeleton_masks(target, dilate_radius=1, polarity='auto')
 
             # Disentanglement loss (FP32)
             l_disent, dis_dict = criterion_disentangle(ortho_losses, ch_decorr_losses,

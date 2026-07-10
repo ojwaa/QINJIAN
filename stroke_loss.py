@@ -345,7 +345,7 @@ class StrokeAwareLoss(nn.Module):
     def _masked_mean(x, mask, eps=1e-6):
         return (x * mask).sum() / (mask.sum() * x.shape[1] + eps)
 
-    def forward(self, pred, gt):
+    def forward(self, pred, gt, stroke_mask=None, stroke_binary=None):
         """
         Args:
             pred: predicted image (B, C, H, W)
@@ -355,11 +355,21 @@ class StrokeAwareLoss(nn.Module):
             total_loss: combined stroke-aware loss
             loss_dict: dict of individual loss components
         """
-        # Compute stroke weight map from GT
+        # Compute stroke masks from GT, unless precomputed masks are supplied by
+        # the dataloader.  Precomputing avoids expensive OpenCV/thinning work in
+        # every training iteration.
         with torch.no_grad():
-            stroke_mask = self._compute_stroke_mask(gt)  # (B, 1, H, W)
-            stroke_binary = batch_create_stroke_binary_masks(
-                gt, dilate_radius=1, polarity=self.polarity)
+            if stroke_mask is None:
+                stroke_mask = self._compute_stroke_mask(gt)  # (B, 1, H, W)
+            else:
+                stroke_mask = stroke_mask.to(device=gt.device, dtype=gt.dtype)
+
+            if stroke_binary is None:
+                stroke_binary = batch_create_stroke_binary_masks(
+                    gt, dilate_radius=1, polarity=self.polarity)
+            else:
+                stroke_binary = stroke_binary.to(device=gt.device, dtype=gt.dtype).clamp(0, 1)
+
             bg_binary = 1.0 - stroke_binary
 
         # 1. Stroke-weighted Charbonnier (L1) loss
