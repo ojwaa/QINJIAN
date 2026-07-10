@@ -478,6 +478,29 @@ class Upsample(nn.Module):
         return self.body(x)
 
 
+class SkeletonAuxHead(nn.Module):
+    """Auxiliary skeleton prediction head on restored-feature space.
+
+    This keeps the original LWTformer restoration path unchanged unless
+    ``use_skeleton_head=True`` is passed to LWTformer.
+    """
+
+    def __init__(self, in_ch, mid_ch=None):
+        super().__init__()
+        if mid_ch is None:
+            mid_ch = max(in_ch // 2, 16)
+        self.net = nn.Sequential(
+            nn.Conv2d(in_ch, mid_ch, kernel_size=3, stride=1, padding=1, bias=False),
+            nn.GELU(),
+            nn.Conv2d(mid_ch, mid_ch, kernel_size=3, stride=1, padding=1, groups=mid_ch, bias=False),
+            nn.GELU(),
+            nn.Conv2d(mid_ch, 1, kernel_size=1, stride=1, padding=0, bias=True),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
 ##########################################################################
 ##---------- LWTformer -----------------------
 class LWTformer(nn.Module):
@@ -497,7 +520,8 @@ class LWTformer(nn.Module):
                  bias=False,
                  LayerNorm_type='BiasFree',
                  wavelet='haar',
-                 initialize_wavelet=True
+                 initialize_wavelet=True,
+                 use_skeleton_head=False
                  ):
 
         super(LWTformer, self).__init__()
@@ -599,6 +623,7 @@ class LWTformer(nn.Module):
                                     bias=bias, LayerNorm_type=LayerNorm_type)
             for _ in range(num_refinement_blocks)])
 
+        self.skeleton_head = SkeletonAuxHead(chan) if use_skeleton_head else None
         self.output = nn.Conv2d(chan, out_channels, kernel_size=3, stride=1, padding=1, bias=bias)
 
     def forward(self, inp_img):
@@ -623,8 +648,11 @@ class LWTformer(nn.Module):
 
         # Refinement Block
         x = self.refinement(x)
+        skeleton_pred = self.skeleton_head(x) if self.skeleton_head is not None else None
         x = self.output(x) + inp_img
 
+        if skeleton_pred is not None:
+            return x, skeleton_pred
         return x
 
 
